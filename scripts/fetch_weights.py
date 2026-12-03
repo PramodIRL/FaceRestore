@@ -38,7 +38,7 @@ WEIGHTS = {
     'facerestore': {
         'file': 'facerestore.pt',
         'url': os.environ.get('FACERESTORE_MODEL_URL',
-                              'https://github.com/keshavdhingra001/FaceRestore/releases/latest/download/facerestore.pt'),
+                              'https://github.com/PramodIRL/FaceRestore/releases/latest/download/facerestore.pt'),
         'sha256': None,  # set when the release is published
         'required': False,
     },
