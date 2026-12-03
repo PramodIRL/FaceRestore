@@ -99,8 +99,9 @@ class _MaskGenerator:
                 ax.plot(*stroke, color='black', lw=stroke_width)
 
         canvas.draw()
-        width, height = fig.get_size_inches() * fig.get_dpi()
-        image = np.frombuffer(canvas.tostring_rgb(), dtype='uint8').reshape(int(height), int(width), 3)
+        # buffer_rgba() works on old and new matplotlib; tostring_rgb() was
+        # removed in matplotlib 3.10.
+        image = np.asarray(canvas.buffer_rgba())[:, :, :3]
         image = Image.fromarray(image)
         image = image.resize((int(1.25 * target_width), int(1.25 * target_height)))
         image = central_crop(image, target_width, target_height)
