@@ -74,6 +74,17 @@ def test_pipeline_fills_only_the_hole(tmp_path):
     assert np.array_equal(out_no_face[hole == 0], image[hole == 0])
 
 
+def test_pipeline_survives_landmarks_that_cannot_be_aligned(tmp_path):
+    checkpoint.save(tmp_path / 'm.pt', InpaintNet())
+    engine = engines.PConvEngine(tmp_path / 'm.pt')
+    image = np.random.rand(256, 256, 3).astype(np.float32)
+    hole = np.zeros((256, 256), np.uint8)
+    hole[100:150, 80:180] = 1
+    same_point = np.full((5, 2), 128, np.float32)  # alignment_matrix returns None
+    out = pipeline.restore(engine, image, hole, same_point)
+    assert np.array_equal(out[hole == 0], image[hole == 0])
+
+
 def test_alignment_maps_template_to_itself():
     matrix = alignment_matrix(TEMPLATE_256 * 2, TEMPLATE_256)
     mapped = (matrix[:, :2] @ (TEMPLATE_256 * 2).T).T + matrix[:, 2]

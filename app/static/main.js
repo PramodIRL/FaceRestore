@@ -125,7 +125,13 @@ function blobToDataURI(blob) {
 }
 
 async function requestJson(response) {
-    const data = await response.json();
+    let data;
+    try {
+        data = await response.json();
+    } catch (error) {
+        // A gateway error or timeout page is HTML, not JSON.
+        throw new Error(response.ok ? 'unexpected reply from the server' : `server error ${response.status}`);
+    }
     if (!response.ok) {
         throw new Error(data.error || response.statusText);
     }
@@ -401,6 +407,11 @@ const DrawEngine = {
         } finally {
             setProcessing(false);
         }
+        if (AppState.rerunWithNewEngine) {
+            // The model was switched while this fill was running.
+            AppState.rerunWithNewEngine = false;
+            this.applyMask();
+        }
     }
 };
 
@@ -450,14 +461,18 @@ async function loadFromFile(file) {
         return;
     }
 
-    const dataURI = await blobToDataURI(file);
-    const img = await loadImage(dataURI);
-    const canvas = document.createElement('canvas');
-    canvas.width = CANVAS_SIZE;
-    canvas.height = CANVAS_SIZE;
-    drawImageCover(canvas.getContext('2d'), img, CANVAS_SIZE);
-    const resized = await loadImage(canvas.toDataURL('image/png'));
-    await applyInitialState(resized);
+    try {
+        const dataURI = await blobToDataURI(file);
+        const img = await loadImage(dataURI);
+        const canvas = document.createElement('canvas');
+        canvas.width = CANVAS_SIZE;
+        canvas.height = CANVAS_SIZE;
+        drawImageCover(canvas.getContext('2d'), img, CANVAS_SIZE);
+        const resized = await loadImage(canvas.toDataURL('image/png'));
+        await applyInitialState(resized);
+    } catch (error) {
+        showToast(`Could not open that image: ${error.message}`, 'error');
+    }
 }
 
 async function detectFaceRegions(token) {
@@ -597,7 +612,9 @@ async function loadEngines() {
     }
     select.addEventListener('change', () => {
         AppState.engine = select.value;
-        if (computeMaskCoverage() > 0) {
+        if (AppState.isProcessing) {
+            AppState.rerunWithNewEngine = true;
+        } else if (computeMaskCoverage() > 0) {
             DrawEngine.applyMask();
         }
     });

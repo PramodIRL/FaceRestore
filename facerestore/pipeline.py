@@ -24,9 +24,10 @@ def restore(engine, image, hole, landmarks=None):
     hole = hole.astype(np.uint8)
     result = image.copy()
     remaining = hole.astype(bool)
-    if landmarks is not None:
+    # The fit can fail on odd landmarks (it returns None); then fill without aligning.
+    matrix = alignment_matrix(landmarks, engine.template) if landmarks is not None else None
+    if matrix is not None:
         size = engine.work_size
-        matrix = alignment_matrix(landmarks, engine.template)
         aligned = cv2.warpAffine(image, matrix, (size, size), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REFLECT)
         aligned_hole = cv2.warpAffine(hole, matrix, (size, size), flags=cv2.INTER_LINEAR)
         filled = engine(aligned, (aligned_hole > 0).astype(np.uint8))
