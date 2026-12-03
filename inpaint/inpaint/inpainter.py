@@ -67,10 +67,18 @@ def make_inpainter(state_dict_path=None):
         # Detect if the model was trained with BatchNorm
         has_bn = any('bn.' in k for k in state_dict.keys())
 
-        model = InpaintNet(bn=has_bn, use_renorm=False)
+        # Old pre-trained checkpoints have no self-attention weights and were
+        # trained without partial-conv renormalisation. Our fine-tuned
+        # checkpoints have attention and were trained with renormalisation
+        # on (train.py's default), so inference must match or holes come
+        # out almost black.
+        legacy = 'bottleneck_attention.gamma' not in state_dict
+        use_renorm = not legacy
+
+        model = InpaintNet(bn=has_bn, use_renorm=use_renorm)
         model.load_state_dict(state_dict, strict=False)
         model.eval()
-        print(f"[Inpainter] Loaded model (bn={has_bn}, legacy_mode=True)")
+        print(f"[Inpainter] Loaded model (bn={has_bn}, renorm={use_renorm}, legacy={legacy})")
     else:
         model = None
     return Inpainter(model)
