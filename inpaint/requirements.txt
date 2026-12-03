@@ -12,6 +12,7 @@ flask_apidoc
 ipython
 pycodestyle
 pyflakes
+pytest>=7.0
 
 # inpaint
 jsonlines>=3.0
