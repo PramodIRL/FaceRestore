@@ -86,6 +86,8 @@ continued on free Colab and Kaggle T4 GPUs. The weights in this repo
 | Monitoring | Prometheus | Response time per route and model run time. |
 | Packaging | Docker, Docker Compose | One command starts the app, MongoDB, a Mongo admin UI and Prometheus. |
 | Training | Colab / Kaggle (T4 GPU), TensorBoard, Weights & Biases | Free GPUs; cloud logs survive a disconnected session. |
+| Evaluation | scikit-image (PSNR, SSIM), lpips (LPIPS) | Standard image-quality metrics; LPIPS tracks what people judge as similar. |
+| Testing | pytest, GitHub Actions | 13 tests on CPU for every push and pull request; no GPU or MongoDB needed. |
 
 ## Run it locally
 
@@ -124,6 +126,19 @@ with the brush, and drag the slider on the right to compare.
 | POST | `/apply_mask` | Run the model on the stored image with this mask; returns the result and mask coverage |
 | GET | `/metrics` | Prometheus metrics |
 
+### Run the tests
+
+```bash
+cd inpaint
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+python -m pytest -q tests
+```
+
+They cover the partial convolution (it ignores hidden pixels and shrinks the hole),
+checkpoint loading, the QuickDraw mask generator, face regions and the Flask routes
+(with an in-memory store instead of MongoDB).
+
 ## Train it yourself
 
 1. Download CelebA from [Kaggle](https://www.kaggle.com/datasets/jessicali9530/celeba-dataset)
@@ -143,10 +158,36 @@ Step-by-step guides: [training_guide.md](training_guide.md) (Colab) and
 
 ## Results
 
-**No numbers yet.** The repo has no evaluation script, so there are no PSNR, SSIM or
-LPIPS scores to report; results so far are visual. Small regions such as the mouth
-(top screenshot) fill in plausibly. Larger masks over detailed features such as the
-eyes come out blurry:
+`inpaint/evaluate.py` hides parts of each face with QuickDraw strokes (fixed seeds, so
+every model gets the same holes), fills them, and scores the whole image. Run on the
+26 bundled sample faces with 4 masks each (104 cases; holes cover 13% of the image on
+average):
+
+| Method | PSNR (dB) ↑ | SSIM ↑ | LPIPS ↓ |
+|---|---|---|---|
+| Fill the hole with the average colour (no learning) | 21.75 | 0.848 | 0.192 |
+| Original pre-trained model (no attention) | 32.84 | **0.947** | **0.031** |
+| **This project's fine-tuned model** (with self-attention) | **33.13** | 0.945 | 0.032 |
+
+**What this shows:** both models are far better than the no-learning baseline, and
+after about 10 epochs the fine-tuned model with self-attention **roughly matches** the
+original. It is 0.3 dB better on PSNR and level on SSIM and LPIPS. It does not clearly
+beat it yet. The test set is small, and these CelebA-HQ samples may overlap the
+images the models were trained on, so treat the numbers as a sanity check rather
+than a benchmark.
+
+```bash
+cd inpaint
+python evaluate.py --images app/static/random_images --masks-dir <folder with face.ndjson> \
+    --checkpoint finetuned=app/static/models/model.state_dict.pth \
+    --checkpoint pretrained=<path to the Dropbox model>
+```
+
+QuickDraw strokes: [face.ndjson](https://storage.googleapis.com/quickdraw_dataset/full/simplified/face.ndjson)
+(the same file the training notebooks use).
+
+Visually, small regions such as the mouth (top screenshot) fill in plausibly. Larger
+masks over detailed features such as the eyes come out blurry:
 
 ![Eyes and nose masked together: the fill around the eyes is blurry](docs/screenshots/restore-eyes-nose.png)
 
@@ -154,9 +195,8 @@ eyes come out blurry:
 
 | Limitation | What's next |
 |---|---|
-| No quantitative evaluation. | Add a script that scores a held-out CelebA set with PSNR, SSIM and LPIPS, and report the numbers here. |
-| No automated tests or CI. | Add pytest tests for the partial convolution, mask handling and API routes, and run them on GitHub Actions. |
-| Large masks over the eyes are blurry; about 10 epochs of fine-tuning so far. | Train longer, and try an adversarial (GAN) loss for sharper detail. |
+| The evaluation uses 26 sample faces that may overlap the training data. | Score CelebA's official test split (about 20,000 faces) with `evaluate.py`. |
+| After about 10 epochs, fine-tuning with self-attention only matches the original model, and large masks over the eyes are blurry. | Train longer, then try an adversarial (GAN) loss for sharper detail. |
 | 256×256 only, on CPU in the app. | GPU inference, or a higher-resolution model. |
 | The Haar cascade misses some faces (side views, sunglasses), and region boxes are fixed proportions of the face box. | Use a landmark detector (for example MediaPipe) to place region masks precisely. |
 | The app needs MongoDB, so `python app.py` alone does not run; the Flask secret key is hard-coded. | Make storage optional and read secrets from environment variables. |
@@ -177,9 +217,12 @@ FaceRestore/
 │   │   ├── module.py            # Partial-conv U-Net, self-attention, losses
 │   │   ├── inpainter.py         # Loads the weights, runs inference
 │   │   └── data.py              # Data loader and QuickDraw mask generator
+│   ├── tests/                   # pytest: model, loader, masks, Flask routes
+│   ├── evaluate.py              # PSNR / SSIM / LPIPS scores
 │   ├── train.py
 │   ├── Dockerfile
 │   └── docker-compose.yml
+├── .github/workflows/ci.yml     # Runs the tests on every push and PR
 ├── dataset_prep/                # CelebA preprocessing, Colab/Kaggle notebooks
 ├── training_guide.md
 └── training_guide_kaggle.md
