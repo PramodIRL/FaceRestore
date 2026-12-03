@@ -1,229 +1,242 @@
-# FaceRestore — Face Masking & Reconstruction System
+# FaceRestore
 
-A deep learning-based face reconstruction system that learns to reconstruct missing parts of faces using partial convolutions and self-attention mechanisms. Built with PyTorch, served with Flask + Docker.
+**Paint over part of a face, and FaceRestore fills it back in.**
 
-## Features
+### ▶ [Try the live demo](https://facerestore.salmonbay-35fb2f75.uaenorth.azurecontainerapps.io/)
 
-- **Face Detection** — Automatic face detection using OpenCV Haar cascades
-- **Region-Based Masking** — One-click masking for eyes, nose, mouth, forehead, cheeks, chin
-- **Freehand Masking** — Manual brush tool with adjustable size and mask/erase modes
-- **Face Reconstruction** — Partial convolution autoencoder fills masked regions using learned facial priors
-- **Self-Attention** — Global attention at the U-Net bottleneck for facial symmetry and coherence
-- **Before/After Comparison** — Interactive slider to compare original and reconstructed images
-- **Undo/Redo** — Full history support for mask editing
-- **Drag & Drop Upload** — Upload images via drag-and-drop or file picker
+![FaceRestore: the mouth is masked on the left, and the right panel compares the original with CodeFormer's fill using a before/after slider](docs/screenshots/restore-mouth.png)
 
-## Architecture
+*Left: the mouth is masked (white). Right: the slider compares the original ("Before") with the fill ("After").
+The face is a CelebA-HQ sample that ships with the app.*
 
-| Component | Details |
-|---|---|
-| **Encoder-Decoder** | U-Net with 7 down/up blocks and skip connections |
-| **Partial Convolutions** | Mask-aware convolutions with automatic renormalization ([Liu et al., 2018](https://arxiv.org/abs/1804.07723)) |
-| **Self-Attention** | SA-GAN style attention at the bottleneck ([Zhang et al., 2018](https://arxiv.org/abs/1805.08318)) |
-| **Loss** | VGG-16 perceptual loss + style loss + L1 reconstruction loss |
-| **Dataset** | CelebA — 202,599 aligned celebrity faces, preprocessed to 256×256 |
-| **Masking** | Random masks from QuickDraw stroke data |
+> The live demo runs on a small CPU container, so the first request after a quiet
+> spell can take a little while.
 
-## Project Structure
+## What it does
+
+FaceRestore is a face **inpainting** web app. You load a photo, cover a region (an
+eye, the nose, the mouth, or anything you paint with the brush), and a model fills
+the hidden pixels. Before filling, the app finds the face and **aligns** it the same
+way the model saw faces in training, then puts the result back into the original
+photo. A slider compares the original with the result, and a menu switches between
+models.
+
+The app is **stateless**: nothing is stored on the server, and each request carries
+its own image and mask.
+
+## Key features
+
+- **One-click face parts.** A face detector (YuNet) finds 5 landmarks. Buttons then
+  mask both eyes, one eye, the nose, the mouth, the forehead, a cheek or the chin.
+  The ellipses scale and tilt with the face.
+- **Freehand brush** with mask and erase modes, brush size, overlay opacity, undo,
+  redo, clear and fill.
+- **Several models, one interface.** CodeFormer (the default), the 2019
+  partial-convolution model, our fine-tuned model and LaMa all take the same input,
+  so the app and the evaluation treat them the same way.
+- **Before/after slider**, **Export** to save the result, **Upload** or a random
+  **Sample** face.
+- **Safe model loading.** Weights are downloaded with a SHA-256 check and loaded with
+  `weights_only=True`, so a downloaded file cannot run code. Checkpoints store their
+  own settings, so a model always runs the way it was trained.
+- **Tests and CI.** pytest, plus a Docker build in CI that starts the app and fills a
+  sample face.
+
+## How it works
 
 ```
-DLpro/
-├── inpaint/                          # Main application
-│   ├── app/
-│   │   ├── app.py                    # Flask backend & API routes
-│   │   ├── face_detect.py            # OpenCV Haar cascade face detection
-│   │   ├── data.py                   # MongoDB storage layer
-│   │   ├── metrics.py                # Prometheus monitoring
-│   │   ├── static/
-│   │   │   ├── main.js               # Frontend canvas, masking, API
-│   │   │   ├── style.css             # Dark theme UI
-│   │   │   ├── models/               # Trained model weights
-│   │   │   └── random_images/        # 26 sample face images
-│   │   └── templates/index.html      # Main UI
-│   ├── inpaint/
-│   │   ├── module.py                 # PConv + Attention U-Net
-│   │   ├── inpainter.py              # Inference wrapper
-│   │   ├── data.py                   # DataLoader & mask generator
-│   │   └── __init__.py
-│   ├── train.py                      # Training script
-│   ├── Dockerfile
-│   ├── docker-compose.yml
-│   └── requirements.txt
-├── dataset_prep/                     # Training pipeline
-│   ├── preprocess.py                 # CelebA crop to 256×256
-│   ├── training_package/             # Code packaged for Colab
-│   ├── inpaint_training.zip          # Zipped training code
-│   └── FaceRestore_Training.ipynb    # Colab notebook
-├── README.md
-└── .gitignore
+ Browser (HTML canvas + vanilla JS)
+   │  1. load a photo
+   │  2. find the face ───────►  POST /api/detect   → YuNet: box + 5 landmarks → 8 face-part ellipses
+   │  3. paint or pick a part
+   │  4. send image + mask ───►  POST /api/inpaint
+   │                                  │
+   │                                  ▼
+   │               align the face to the model's template (5 landmarks)
+   │               fill the hole with the chosen model
+   │               warp the result back; keep every pixel outside the hole
+   │               (holes outside the face, or no face found: fill the whole image)
+   │  5. restored image ◄─────── PNG
 ```
 
-## Tech Stack
+**The models**
 
-| Component | Technology |
+| Id | What it is |
 |---|---|
-| ML Framework | PyTorch |
-| Backend | Flask + Gunicorn |
-| Frontend | Vanilla JavaScript + CSS |
-| Face Detection | OpenCV (Haar cascades) |
-| Database | MongoDB |
-| Deployment | Docker + Docker Compose |
-| Training | Google Colab (T4 GPU) |
-| Experiment Tracking | Weights & Biases |
+| `codeformer` | [CodeFormer](https://github.com/sczhou/CodeFormer) face inpainting (S-Lab), trained on FFHQ. **The default**, because it scored best (see Results). |
+| `facerestore` | Our model: a partial-convolution U-Net with a self-attention layer, fine-tuned on CelebA starting from `upstream`. |
+| `upstream` | The 2019 partial-convolution model from [karfly/inpaint](https://github.com/karfly/inpaint), converted to our checkpoint format. |
+| `lama` | [LaMa](https://github.com/advimman/lama) big-lama, trained on scenes (Places2). Optional; it smears faces, so it is ranked last. |
 
----
+**Our model in plain words**
 
-## Quick Start — Running the App
+| Part | What it does |
+|---|---|
+| Partial convolution ([Liu et al., 2018](https://arxiv.org/abs/1804.07723)) | A normal convolution would treat the hole as real pixels. A partial convolution looks only at known pixels, and the hole shrinks layer by layer. |
+| U-Net, 7 levels down and up | Shrinks the 256×256 image to a small summary, then rebuilds it; skip connections carry fine detail across. |
+| Self-attention ([Zhang et al., 2018](https://arxiv.org/abs/1805.08318)) | On the 32×32 decoder map, every position can look at every other one, so one side of the face can inform the other. It starts at zero weight, so fine-tuning begins from exactly the `upstream` output. |
+| Loss | L1 on the hole and on the known area, VGG-16 perceptual and style loss, and total variation at the hole border. An optional patch-GAN loss (`--adv-weight`, [Yu et al., 2019](https://arxiv.org/abs/1806.03589)) aims at sharper fills. |
 
-### Prerequisites
+**Training data.** CelebA aligned faces, cropped to 256×256 with landmarks by
+`scripts/prepare_celeba.py`. The split follows the official CelebA partition, so test
+faces are never seen in training. Training masks mix free-form strokes (45%), face
+parts from each image's landmarks (40%) and boxes (15%), because users mask whole
+eyes and mouths, not only thin lines.
 
-- Docker & Docker Compose
-- Python 3.10+ (for preprocessing only)
+## Tech stack
 
-### Run
+| Layer | Technology | Why |
+|---|---|---|
+| Models | PyTorch (CPU in the app), torchvision VGG-16 for the losses | Standard for research-style models; VGG features give the perceptual and style losses. |
+| Face detection | OpenCV YuNet (ONNX) | Small, fast on CPU, and gives the 5 landmarks needed for alignment and face-part masks. |
+| Web server | Flask + Gunicorn | A few JSON and image routes; no database needed because the app is stateless. |
+| Frontend | HTML canvas, vanilla JavaScript, CSS | Painting masks needs direct pixel access; no framework needed. |
+| Evaluation | LPIPS, plus PSNR and SSIM in `facerestore/metrics.py` | LPIPS follows what people judge as similar, so it picks the default model. |
+| Testing | pytest, GitHub Actions | Unit tests for the model, checkpoints, alignment and routes; CI also builds the Docker image and fills a sample face. |
+| Packaging and hosting | Docker, Azure Container Apps | One image with the weights baked in, served on a small CPU container. |
+| Training | Kaggle notebook (free T4 GPU) | `notebooks/kaggle_train.ipynb` prepares CelebA, scores the models, fine-tunes ours and scores it again. |
+
+## Run it locally
+
+With Docker:
 
 ```bash
-cd inpaint
-docker-compose up --build
+git clone https://github.com/PramodIRL/FaceRestore.git
+cd FaceRestore
+docker compose up --build
 ```
 
-Open **http://localhost:8003** in your browser.
+Open http://localhost:8003. The build downloads the model weights and checks their
+SHA-256 (see `scripts/fetch_weights.py`).
 
-### Services
-
-| Service | Port | Purpose |
-|---|---|---|
-| App | 8003 | FaceRestore web application |
-| Admin Mongo | 8004 | Database management UI |
-| Prometheus | 9090 | Metrics & monitoring |
-
-### Usage
-
-1. **Upload** — drag & drop a face image or click Upload
-2. **Detect Face** — click "Detect Face" to find faces automatically
-3. **Mask** — click a region button (eyes, nose, etc.) or draw with the brush
-4. **Reconstruct** — click "Inpaint" to fill the masked region
-5. **Compare** — use the before/after slider
-
----
-
-## Training the Model
-
-The training pipeline is split into two phases: local preprocessing (one-time) and cloud training (Google Colab, repeatable).
-
-### Phase 1: Local Preprocessing
-
-**Step 1 — Download CelebA**
-
-1. Go to https://www.kaggle.com/datasets/jessicali9530/celeba-dataset
-2. Download `archive.zip` (~1.4 GB)
-3. Extract it into `dataset_prep/` so images are at `dataset_prep/archive/img_align_celeba/`
-
-**Step 2 — Crop images to 256×256**
+Without Docker:
 
 ```bash
-cd dataset_prep
-pip install Pillow tqdm
-python preprocess.py
+pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+pip install -r requirements.txt
+python scripts/fetch_weights.py
+python -m app.server            # http://127.0.0.1:8003
 ```
 
-This uses all CPU cores to crop 202,599 images and creates `celeba_256.zip`. Takes ~5-10 minutes.
+Then click **Sample** (or **Upload**), pick a face part or paint with the brush, and
+drag the slider on the right. **Model** in the top bar switches between the loaded
+models. `FACERESTORE_DEFAULT_ENGINE` picks the default.
 
-### Phase 2: Colab Training
+### API
 
-**Step 3 — Upload to Google Drive**
-
-Upload these 3 files to the **root** of your Google Drive:
-
-| File | Location | Size |
+| Method | Route | What it does |
 |---|---|---|
-| `celeba_256.zip` | `dataset_prep/celeba_256.zip` | ~2-4 GB |
-| `inpaint_training.zip` | `dataset_prep/inpaint_training.zip` | ~8 KB |
-| `model.state_dict` | `inpaint/app/static/models/model.state_dict` | ~103 MB |
+| GET | `/` | The web app |
+| GET | `/healthz` | Loaded models and the default |
+| GET | `/api/engines` | Models for the menu |
+| GET | `/api/sample` | A random sample face |
+| POST | `/api/detect` | Faces, landmarks and face-part ellipses for an image |
+| POST | `/api/inpaint` | Fill the masked area (`image`, `mask`, optional `engine`); returns a PNG |
 
-> **Alternative:** You can skip Google Drive and upload files directly to Colab via the sidebar file browser. The tradeoff is that you'll need to re-upload if the session disconnects.
-
-**Step 4 — Open Colab**
-
-1. Go to https://colab.research.google.com
-2. Upload `dataset_prep/FaceRestore_Training.ipynb`
-3. Set runtime to **T4 GPU** (Runtime → Change runtime type → T4 GPU)
-
-**Step 5 — Run training cells**
-
-| Cell | What it does |
-|---|---|
-| Cell 1 | Installs dependencies, sets up W&B logging |
-| Cell 2 | Unzips dataset, downloads QuickDraw masks |
-| Cell 3 | Verifies GPU availability |
-| Cell 4 | Runs training with tqdm progress bars |
-
-The notebook auto-detects whether to start fresh or resume from a checkpoint.
-
-**Step 6 — Anti-idle protection**
-
-Free Colab disconnects after 90 minutes of inactivity. Paste this into the browser console (F12 → Console):
-
-```javascript
-function KeepClicking(){
-  console.log('Keeping Colab alive...');
-  document.querySelector('colab-connect-button')
-    .shadowRoot.getElementById('connect').click();
-}
-setInterval(KeepClicking, 60000);
-```
-
-**Step 7 — Monitor training**
-
-- **Terminal:** tqdm progress bar shows per-batch loss in real-time
-- **W&B Dashboard:** Loss curves, learning rate, and epoch metrics at https://wandb.ai (persists even if Colab crashes)
-
-### Crash Recovery
-
-Colab sessions are unreliable. The pipeline is designed for this:
-
-| Threat | Protection |
-|---|---|
-| Session crash | Checkpoints saved after every epoch |
-| Idle timeout | JavaScript keep-alive script |
-| Time limit | Auto-resume from latest checkpoint |
-| Lost logs | W&B cloud logging survives any crash |
-
-If Colab disconnects, just open a new session and run Cells 1-4 again. Training automatically resumes from the last checkpoint.
-
-### Deploy Trained Model
-
-1. Download `checkpoints/last.pth` from Colab
-2. Rename to `model.state_dict`
-3. Replace `inpaint/app/static/models/model.state_dict`
-4. Restart Docker:
+### Run the tests
 
 ```bash
-cd inpaint
-docker-compose restart
+pip install -r requirements-train.txt     # after installing torch
+python scripts/fetch_weights.py --only detector
+pytest -q
 ```
 
-The app now uses your fine-tuned model.
+14 tests: the partial convolution, checkpoint loading, that engines and the pipeline
+only change pixels inside the hole (also when a face cannot be aligned), face
+alignment, masks, and the Flask routes.
 
----
+## Results
 
-## API Endpoints
+`evaluate.py` scores each model on held-out CelebA **test** faces with the same holes
+for every model (fixed seeds), going through the same alignment path as the app. On
+200 test faces (every 100th official test image), averaged over five mask kinds
+(free-form, eyes, nose, mouth, large):
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/` | Main UI |
-| GET | `/random` | Load a random sample image |
-| POST | `/add_image` | Upload a new image |
-| POST | `/apply_mask` | Apply mask and run reconstruction |
-| POST | `/detect_face` | Detect faces in the current image |
+| Model | LPIPS ↓ | PSNR in the hole ↑ | SSIM ↑ |
+|---|---|---|---|
+| `upstream` (2019 partial convolution) | 0.0243 | 19.31 dB | 0.9706 |
+| `codeformer` | **0.0154** | **21.39 dB** | **0.9771** |
 
-## Key Dependencies
+**What this shows:** CodeFormer beats the 2019 model on all three measures, so it is
+the default. The difference is easy to see on a large hole such as both eyes:
 
-- PyTorch >= 1.13
-- torchvision >= 0.14
-- Flask >= 2.0
-- OpenCV (headless) >= 4.5
-- NumPy, Pillow, matplotlib
-- W&B (optional, for training logs)
+| CodeFormer: sharp eyes, but the eye colour changed | 2019 model: blurry fill |
+|---|---|
+| ![Both eyes masked, filled by CodeFormer: sharp, but brown instead of blue](docs/screenshots/eyes-codeformer.png) | ![Both eyes masked, filled by the 2019 partial-convolution model: blurry](docs/screenshots/eyes-upstream.png) |
 
-See `inpaint/requirements.txt` for the full list.
+```bash
+python evaluate.py --data data/celeba256 --weights weights --limit 200
+python evaluate.py --data data/celeba256 --engine ours=runs/ft1/best.pt --engine upstream=weights/upstream.pt
+```
+
+## Train it yourself
+
+Training needs a GPU. `notebooks/kaggle_train.ipynb` runs the whole pipeline on a free
+Kaggle GPU. By hand:
+
+```bash
+pip install -r requirements-train.txt   # plus torch for your GPU
+
+# 1. CelebA aligned faces (parquet, ~1.4 GB) -> 256x256 crops + landmarks
+#    https://huggingface.co/datasets/nielsr/CelebA-faces
+python scripts/prepare_celeba.py --parquet-dir data/celeba_parquet --out data/celeba256 \
+    --detector weights/face_detection_yunet_2023mar.onnx
+
+# 2. Fine-tune from the upstream weights
+python train.py --data data/celeba256 --init weights/upstream.pt --out runs/ft1
+
+# 3. Score against the other models
+python evaluate.py --data data/celeba256 --weights weights --engine ours=runs/ft1/best.pt
+```
+
+`train.py` uses mixed precision, validates every 2,000 steps, keeps the checkpoint
+with the best LPIPS as `best.pt`, can resume (`--resume`), and can stop and save
+before a time limit (`--max-minutes`, for Kaggle sessions). Copy `best.pt` to
+`weights/facerestore.pt` to serve it.
+
+## Limitations and what's next
+
+| Limitation | What's next |
+|---|---|
+| Our fine-tuned model is not in the results table or the live demo yet: its weights are not published as a release. | Publish `facerestore.pt`, score it with `evaluate.py`, and add it to the table. |
+| CodeFormer can change identity details, such as eye colour in the screenshot above. | Try conditioning on the visible eye, or train our model longer with the patch-GAN loss. |
+| The evaluation uses 200 test faces. | Run `evaluate.py` with `--limit 2000` (the default). |
+| CPU only in the app; one fill at a time per worker. | GPU inference, or a smaller model for faster fills. |
+| CodeFormer's licence and CelebA's terms are non-commercial. | Keep the project for research and demos, or switch to permissively licensed models and data. |
+
+## Project structure
+
+```
+FaceRestore/
+├── facerestore/           # model, checkpoints, masks, alignment, losses, metrics, engines, pipeline
+│   └── codeformer/        # CodeFormer network code (with its licence)
+├── app/                   # Flask app (server.py) and the browser UI
+├── scripts/               # CelebA preparation, weight download, legacy weight conversion
+├── notebooks/             # Kaggle training and scoring notebook
+├── tests/                 # pytest
+├── train.py               # training
+├── evaluate.py            # scoring
+├── Dockerfile, docker-compose.yml
+└── .github/workflows/ci.yml
+```
+
+## Team
+
+Built by [Keshav Dhingra](https://github.com/keshavdhingra001) and
+[Pramod Yadav](https://github.com/PramodIRL).
+
+## Credits and licences
+
+- Started from [karfly/inpaint](https://github.com/karfly/inpaint) (MIT); its model
+  layout and released weights are used as `upstream`.
+- [CodeFormer](https://github.com/sczhou/CodeFormer), S-Lab License 1.0
+  (non-commercial). Network code copied in `facerestore/codeformer/` with its licence.
+- [LaMa](https://github.com/advimman/lama), Apache-2.0, weights via the
+  [IOPaint](https://github.com/Sanster/IOPaint) TorchScript export.
+- [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+  face detector, MIT.
+- [CelebA](https://mmlab.ie.cuhk.edu.hk/projects/CelebA.html) is for non-commercial
+  research only. Models trained on it carry that limit.
+- Sample images in `app/static/samples` are from CelebA-HQ.
+
+Code: MIT, see [LICENSE](LICENSE).
